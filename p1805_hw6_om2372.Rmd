@@ -1,0 +1,366 @@
+---
+title: "p1805_hw6_om2372"
+author: "Olivia Martinez"
+date: "2025-11-20"
+output: github_document
+---
+
+```{r setup, include=FALSE}
+library(tidyverse)
+library(janitor)
+library(broom)
+library(modelr)
+
+# This is the solution to Problem 1.
+# Read homicide dataset from the hw6_data folder.
+homicide_raw = 
+  read_csv("hw6_data/homicide-data.csv", show_col_types = FALSE)
+
+# Create a city_state variable combining city and state.
+homicide_raw = 
+  homicide_raw |> 
+  mutate(
+    city_state = str_c(city, ", ", state)
+  )
+
+# Create a binary solved variable indicating whether the case is closed by arrest.
+homicide_raw = 
+  homicide_raw |> 
+  mutate(
+    solved = as.numeric(disposition == "Closed by arrest")
+  )
+
+# Remove cities that do not report victim race or contain a data entry error.
+homicide_filtered =
+  homicide_raw |> 
+  filter(
+    !city_state %in% c(
+      "Dallas, TX",
+      "Phoenix, AZ",
+      "Kansas City, MO",
+      "Tulsa, AL"
+    )
+  )
+
+# Keep only homicides where the victim is white or Black.
+homicide_filtered = 
+  homicide_filtered |> 
+  filter(
+    victim_race %in% c("White", "Black")
+  )
+
+# Convert victim_age to numeric for analysis.
+homicide_filtered = 
+  homicide_filtered |> 
+  mutate(
+    victim_age = as.numeric(victim_age)
+  )
+
+# Display the first few cleaned rows.
+homicide_filtered |> 
+  head()
+```
+```{r}
+library(broom)
+
+# Filter data to include only Baltimore, MD.
+baltimore_df = 
+  homicide_filtered |> 
+  filter(city_state == "Baltimore, MD")
+
+# Fit logistic regression predicting solved from age, sex, and race.
+fit_logistic =
+  baltimore_df |> 
+  glm(
+    solved ~ victim_age + victim_sex + victim_race,
+    data = _,
+    family = binomial()
+  )
+
+# Tidy the model output.
+logistic_tidy =
+  fit_logistic |> 
+  tidy(conf.int = TRUE, conf.level = 0.95)
+
+logistic_tidy
+```
+
+```{r}
+# Set reference levels for victim_race and victim_sex.
+homicide_model_df =
+  homicide_filtered |>
+  mutate(
+    victim_race = fct_relevel(victim_race, "White"),
+    victim_sex  = fct_relevel(victim_sex, "Female")
+  )
+
+# Fit city-specific logistic models with solved as the outcome.
+# Extract adjusted odds ratios and confidence intervals for male vs female victims.
+or_by_city =
+  homicide_model_df |>
+  group_by(city_state) |>
+  nest() |>
+  mutate(
+    fit = map(
+      data,
+      \(df) glm(solved ~ victim_age + victim_race + victim_sex,
+                data = df, family = binomial())
+    ),
+    tidy_fit = map(
+      fit,
+      \(mod) tidy(mod, conf.int = TRUE, exponentiate = TRUE)
+    )
+  ) |>
+  select(city_state, tidy_fit) |>
+  unnest(tidy_fit) |>
+  filter(term == "victim_sexMale") |>
+  transmute(
+    city_state,
+    or_male_vs_female = estimate,
+    ci_lower = conf.low,
+    ci_upper = conf.high
+  )
+
+# View odds ratios and confidence intervals by city.
+or_by_city
+```
+
+```{r}
+# Set reference levels for victim_race and victim_sex.
+homicide_model_df =
+  homicide_filtered |>
+  mutate(
+    victim_race = fct_relevel(victim_race, "White"),
+    victim_sex  = fct_relevel(victim_sex, "Female")
+  )
+
+# Fit logistic regression in each city and tidy results.
+city_or_df =
+  homicide_model_df |>
+  group_by(city_state) |>
+  nest() |>
+  mutate(
+    fit = map(
+      data,
+      \(df) glm(
+        solved ~ victim_age + victim_race + victim_sex,
+        data = df,
+        family = binomial()
+      )
+    ),
+    tidy_fit = map(fit, \(mod) tidy(mod, conf.int = TRUE))
+  ) |>
+  select(city_state, tidy_fit) |>
+  unnest(tidy_fit) |>
+  filter(term == "victim_sexMale") |>
+  mutate(
+    OR      = exp(estimate),
+    OR_low  = exp(conf.low),
+    OR_high = exp(conf.high),
+    city_state = fct_reorder(city_state, OR)
+  )
+
+# Make plot of adjusted odds ratios and confidence intervals by city ordered by OR.
+city_or_df = 
+  city_or_df |>
+  mutate(city_state = fct_reorder(city_state, OR))
+
+# Plot adjusted odds ratios and confidence intervals by city.
+city_or_df |>
+  ggplot(aes(x = city_state, y = OR)) +
+  geom_point(color = "blue", size = 2.2) +
+  geom_errorbar(aes(ymin = OR_low, ymax = OR_high), 
+                width = 0.2, color = "black") +
+  coord_flip() +
+  labs(
+    x = "U.S. City",
+    y = "Adjusted OR (Male vs Female)",
+    title = "Adjusted Odds of Homicide Resolution for Male vs Female Victims."
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.y = element_text(size = 6),
+    plot.title = element_text(hjust = 0.5)
+  )
+
+# Across most cities, the adjusted odds ratios fall below 1, indicating that homicides involving male victims are generally less likely to be solved than those involving female victims after accounting for age and race. The wide variation in confidence intervals across cities suggests substantial differences in investigative practices or contextual factors, and in several places the uncertainty is large enough that meaningful differences by sex cannot be ruled out.
+```
+
+```{r}
+# This is the solution for Problem 2.
+# Load packages for data, modeling, and tidying results.
+library(p8105.datasets)
+
+# Import the Central Park weather data.
+data("weather_df")
+
+# Set a seed to make the bootstrap results reproducible.
+set.seed(1)
+
+# Draw 5000 bootstrap samples from the weather data.
+weather_boot =
+  weather_df |>
+  modelr::bootstrap(n = 5000)
+
+# For each bootstrap sample, fit the linear model tmax ~ tmin + prcp.
+# Extract R-squared and the product of the tmin and prcp coefficients.
+boot_estimates =
+  weather_boot |>
+  mutate(
+    model = map(strap, \(df) lm(tmax ~ tmin + prcp, data = df)),
+    glance = map(model, glance),
+    tidy = map(model, tidy)
+  ) |>
+  transmute(
+    r_squared = map_dbl(glance, \(g) g$r.squared),
+    beta_product = map_dbl(tidy, \(tt) {
+      b1 = tt$estimate[tt$term == "tmin"]
+      b2 = tt$estimate[tt$term == "prcp"]
+      b1 * b2
+    })
+  )
+
+# Reshape the bootstrap estimates to a long format for plotting.
+boot_estimates_long =
+  boot_estimates |>
+  pivot_longer(
+    everything(),
+    names_to = "quantity",
+    values_to = "estimate"
+  )
+
+# Plot the bootstrap distributions for R-squared and the coefficient product.
+boot_estimates_long |>
+  ggplot(aes(x = estimate)) +
+  geom_histogram(bins = 40, color = "black") +
+  facet_wrap(~ quantity, scales = "free") +
+  labs(
+    title = "Bootstrap Distributions of R^2 and Beta1 x Beta2.",
+    x = "Estimate",
+    y = "Count"
+  )
+
+# Compute 95% bootstrap confidence intervals for each quantity.
+boot_cis =
+  boot_estimates_long |>
+  group_by(quantity) |>
+  summarize(
+    lower = quantile(estimate, 0.025),
+    upper = quantile(estimate, 0.975)
+  )
+
+# Print the bootstrap confidence intervals.
+boot_cis
+```
+
+```{r}
+# This is the solution for Problem 3.
+
+# Import the birthweight data from the homework data folder.
+birthweight_raw =
+  read_csv("hw6_data/birthweight.csv")
+
+# Clean column names and variables.
+birthweight_df =
+  birthweight_raw |>
+  clean_names() |>
+  mutate(
+    
+# Change sex and malformation indicators to factors.
+    babysex = factor(babysex, levels = c(1, 2),
+                     labels = c("male", "female")),
+    malform = factor(malform, levels = c(0, 1),
+                     labels = c("absent", "present")),
+    
+# Treat parental race codes as categorical factors.
+    frace   = factor(frace),
+    mrace   = factor(mrace),
+    
+# Ensure parity and prior-outcome counts are integers.
+    parity   = as.integer(parity),
+    pnumlbw  = as.integer(pnumlbw),
+    pnumsga  = as.integer(pnumsga)
+  )
+
+# Check the number of missing values in each variable.
+birthweight_missing =
+  birthweight_df |>
+  summarize(across(everything(), ~ sum(is.na(.))))
+
+# Print the cleaned data and summary.
+birthweight_df |> glimpse()
+birthweight_missing
+```
+
+```{r}
+# Proposed model using maternal factors and infant size.
+proposed_model =
+  lm(bwt ~ gaweeks + blength + babysex + momage + wtgain + ppbmi,
+     data = birthweight_df)
+
+# Add fitted values and residuals.
+proposed_aug =
+  birthweight_df |>
+  add_predictions(proposed_model) |>
+  add_residuals(proposed_model)
+
+# Plot residuals vs fitted values.
+proposed_aug |>
+  ggplot(aes(x = pred, y = resid)) +
+  geom_point(alpha = 0.4, color = "blue") +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  labs(
+    title = "Residuals vs Fitted for Proposed Model",
+    x = "Fitted Value",
+    y = "Residual"
+  ) +
+  theme_minimal()
+
+# First comparison model length and gestational age.
+model_1 =
+  lm(bwt ~ blength + gaweeks, data = birthweight_df)
+
+# Second comparison model head circumference, length, and sex.
+model_2 =
+  lm(bwt ~ bhead * blength * babysex, data = birthweight_df)
+
+# Run Monte Carlo cross-validation using modelr.
+set.seed(1)
+cv_splits =
+  crossv_mc(birthweight_df, n = 50, test = 0.2)
+
+# Compute prediction error for each model.
+cv_results =
+  cv_splits |>
+  mutate(
+    rmse_prop = map2_dbl(train, test, ~ {
+      fit = lm(bwt ~ gaweeks + blength + babysex + momage + wtgain + ppbmi,
+               data = as_tibble(.x))
+      rmse(fit, as_tibble(.y))
+    }),
+
+    rmse_m1 = map2_dbl(train, test, ~ {
+      fit = lm(bwt ~ blength + gaweeks, data = as_tibble(.x))
+      rmse(fit, as_tibble(.y))
+    }),
+
+    rmse_m2 = map2_dbl(train, test, ~ {
+      fit = lm(bwt ~ bhead * blength * babysex, data = as_tibble(.x))
+      rmse(fit, as_tibble(.y))
+    })
+  ) |>
+  select(starts_with("rmse"))
+
+# Compute mean RMSE for the three models.
+cv_summary =
+  cv_results |>
+  summarize(
+    proposed_rmse = mean(rmse_prop),
+    model1_rmse   = mean(rmse_m1),
+    model2_rmse   = mean(rmse_m2)
+  )
+
+cv_summary
+
+# Across 50 Monte Carlo cross-validation splits, the model including head circumference,length, sex, and all interactions (Model 2) yielded the lowest average RMSE (~289),indicating the best predictive performance. The proposed model performed moderately well (RMSE ~327), while the simple model using only length and gestational age had the highest prediction error. These results suggest that structural interactions between infant size measurements meaningfully improve prediction of birth weight.
+```
